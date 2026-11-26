@@ -62,6 +62,9 @@ export function ContextPanel({ canvasApi, canvasApiRef, projectTitle = 'collage'
 
   const [tab, setTab] = useState<Tab>('add');
   const prevTypeRef = useRef<string | null>(null);
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+  const activeTemplateIdRef = useRef<string | null>(null);
+  const templateRestoreDataRef = useRef<object | null>(null);
 
   const visibleTabs: Tab[] = [
     ...(isText || isShape ? ['props' as Tab] : []),
@@ -222,7 +225,34 @@ export function ContextPanel({ canvasApi, canvasApiRef, projectTitle = 'collage'
 
           {activeTab === 'templates' && (
             <TemplatesPanel
+              activeTemplateId={activeTemplateId}
+              onToggleTemplate={(templateId, canvasData) => {
+                if (activeTemplateIdRef.current === templateId) {
+                  const restoreData = templateRestoreDataRef.current;
+                  activeTemplateIdRef.current = null;
+                  templateRestoreDataRef.current = null;
+                  setActiveTemplateId(null);
+                  if (restoreData) canvasApi.loadFromJSON(restoreData, true);
+                  return;
+                }
+
+                if (activeTemplateIdRef.current === null) {
+                  templateRestoreDataRef.current = canvasApi.getCanvasData();
+                }
+                activeTemplateIdRef.current = templateId;
+                setActiveTemplateId(templateId);
+                canvasApi.loadFromJSON(canvasData, true);
+              }}
+              onTemplateDeleted={templateId => {
+                if (activeTemplateIdRef.current !== templateId) return;
+                activeTemplateIdRef.current = null;
+                templateRestoreDataRef.current = null;
+                setActiveTemplateId(null);
+              }}
               onApply={(d: object) => {
+                activeTemplateIdRef.current = null;
+                templateRestoreDataRef.current = null;
+                setActiveTemplateId(null);
                 console.log('ContextPanel: Applying template via canvasApi.loadFromJSON', d);
                 if (canvasApi && canvasApi.loadFromJSON) {
                   canvasApi.loadFromJSON(d, true);
@@ -231,7 +261,7 @@ export function ContextPanel({ canvasApi, canvasApiRef, projectTitle = 'collage'
                 }
               }}
               getCanvasData={() => {
-                const data = canvasApi.fabricRef.current?.toJSON(['id']) ?? null;
+                const data = canvasApi.getCanvasData();
                 console.log('ContextPanel: getCanvasData', data ? 'has data' : 'no data');
                 return data;
               }}
@@ -240,9 +270,11 @@ export function ContextPanel({ canvasApi, canvasApiRef, projectTitle = 'collage'
                 console.log('ContextPanel: getThumbnail', thumbnail ? 'has thumbnail' : 'no thumbnail');
                 return thumbnail;
               }}
-              onAddFrame={svg => {
-                console.log('ContextPanel: Adding frame');
-                canvasApi.addFrame(svg);
+              activeFrameIds={canvasApi.getObjects()
+                .map(object => (object as fabric.Object & { frameId?: string }).frameId)
+                .filter((frameId): frameId is string => Boolean(frameId))}
+              onToggleFrame={(frameId, svg) => {
+                canvasApi.toggleFrame(frameId, svg);
               }}/>
           )}
 

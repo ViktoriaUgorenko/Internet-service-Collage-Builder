@@ -237,6 +237,14 @@ POST   /api/projects         # Создание проекта
 GET    /api/projects/:id     # Получение проекта
 PUT    /api/projects/:id     # Обновление проекта
 DELETE /api/projects/:id     # Удаление проекта
+POST   /api/projects/:id/share    # Создать ссылку для совместного редактирования
+DELETE /api/projects/:id/share   # Отключить ссылку
+GET    /api/projects/shared/:token # Получить проект по ссылке
+PUT    /api/projects/shared/:token # Сохранить изменения по ссылке
+GET    /api/projects/shared/:token/comments # Комментарии по ссылке
+POST   /api/projects/shared/:token/comments # Оставить комментарий по ссылке
+GET    /api/projects/:id/comments # Комментарии владельца проекта
+POST   /api/projects/:id/comments # Комментарий владельца проекта
 
 GET    /api/templates        # Список шаблонов
 POST   /api/templates        # Создание шаблона
@@ -244,6 +252,9 @@ POST   /api/templates        # Создание шаблона
 POST   /api/images/upload    # Загрузка изображения
 GET    /api/images/unsplash  # Поиск в Unsplash
 ```
+
+Ссылка на проект содержит секретный токен: любой, у кого есть ссылка, может просматривать и редактировать холст. Владелец проекта может отключить ссылку; редакторы получают изменения с сервера с периодом опроса 2 секунды.
+Участники по ссылке и владелец проекта могут оставлять комментарии; последние 100 комментариев отображаются в редакторе и обновляются автоматически.
 
 #### **Модели данных (Prisma):**
 ```prisma
@@ -897,6 +908,7 @@ CREATE TABLE projects (
   title VARCHAR(255) NOT NULL,
   canvas_data JSONB NOT NULL,
   thumbnail_url VARCHAR(500),
+  share_token VARCHAR(64) UNIQUE,
   user_id UUID REFERENCES users(id) ON DELETE CASCADE,
   created_at TIMESTAMP DEFAULT NOW(),
   updated_at TIMESTAMP DEFAULT NOW()

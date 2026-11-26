@@ -1,7 +1,16 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { Project, getProjectById, updateProject } from '../services/projects';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Project,
+  disableProjectSharing,
+  enableProjectSharing,
+  getProjectById,
+  getSharedProject,
+  updateProject,
+  updateSharedProject,
+} from '../services/projects';
 import { CanvasArea } from '../components/editor/CanvasArea';
+import { CommentsPanel } from '../components/editor/CommentsPanel';
 import { ContextPanel } from '../components/editor/ContextPanel';
 import { ImageUploadModal } from '../components/editor/modals/ImageUploadModal';
 import { ImageSearchModal } from '../components/editor/modals/ImageSearchModal';
@@ -48,56 +57,85 @@ function ToolIcon({
 }
 
 const Sep = () => <div className="w-6 mx-auto my-1" style={{ height: 1, background: 'var(--border)' }}/>;
+const DRAWING_COLORS = ['#1f2937', '#ffffff', '#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899'];
 
 export default function Editor() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const shareToken = searchParams.get('share');
 
   const [project, setProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
 
   const [showImageModal, setShowImageModal] = useState(false);
   const [showImageSearch, setShowImageSearch] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [showComments, setShowComments] = useState(false);
 
   const canvasApiRef = useRef<ReturnType<typeof useCanvas> | null>(null);
   const [canvasApi, setCanvasApi] = useState<ReturnType<typeof useCanvas> | null>(null);
   const pendingDataRef = useRef<object | null>(null);
   const debounceRef = useRef<number | null>(null);
+  const isSavingRef = useRef(false);
+  const lastSeenUpdatedAtRef = useRef<string | null>(null);
 
-  useEffect(() => { if (id) loadProject(id); }, [id]);
+  useEffect(() => { if (id) loadProject(id); }, [id, shareToken]);
 
   const loadProject = async (projectId: string) => {
     try {
       setLoading(true);
-      const data = await getProjectById(projectId);
+      const data = shareToken
+        ? await getSharedProject(shareToken)
+        : await getProjectById(projectId);
+      if (data.id !== projectId) {
+        setError('Ссылка не соответствует проекту');
+        return;
+      }
       setProject(data);
       setLastSaved(new Date(data.updatedAt));
+      lastSeenUpdatedAtRef.current = data.updatedAt;
     } catch (err: any) {
       setError(err.response?.status === 404 || err.response?.status === 403
-        ? 'Проект не найден или нет доступа' : 'Ошибка загрузки');
+        ? (shareToken ? 'Ссылка недействительна или отключена' : 'Проект не найден или нет доступа')
+        : 'Ошибка загрузки');
     } finally { setLoading(false); }
   };
 
   const saveData = useCallback(async (data: object) => {
     if (!id) return;
+    if (isSavingRef.current) return;
+    isSavingRef.current = true;
     try {
       setIsSaving(true);
-      const payload: any = { canvasData: data };
+      const payload: { canvasData: object; thumbnailUrl?: string } = { canvasData: data };
       // Всегда создаем превью при сохранении
       const thumbnail = canvasApiRef.current?.exportPNG();
       if (thumbnail) payload.thumbnailUrl = thumbnail;
       
-      await updateProject(id, payload);
+      const updatedProject = shareToken
+        ? await updateSharedProject(shareToken, payload)
+        : await updateProject(id, payload);
+      lastSeenUpdatedAtRef.current = updatedProject.updatedAt;
+      if (pendingDataRef.current === data) pendingDataRef.current = null;
       setLastSaved(new Date());
       showToast('Сохранено', 'success');
     } catch (err: any) {
       showToast(`Ошибка: ${err?.response?.data?.message || err?.message}`, 'error');
-    } finally { setIsSaving(false); }
-  }, [id]);
+    } finally {
+      isSavingRef.current = false;
+      setIsSaving(false);
+      if (pendingDataRef.current && pendingDataRef.current !== data) {
+        window.setTimeout(() => {
+          if (pendingDataRef.current) saveData(pendingDataRef.current);
+        }, 0);
+      }
+    }
+  }, [id, shareToken]);
 
   const handleCanvasModified = useCallback((json: object) => {
     console.log('[Editor] Canvas modified, json keys:', Object.keys(json));
@@ -108,17 +146,69 @@ export default function Editor() {
         console.log('[Editor] Auto-saving...');
         saveData(pendingDataRef.current);
       }
-    }, 30000);
+    }, 800);
   }, [saveData]);
 
   const canvasData = project?.canvasData as any;
   const canvasWidth = canvasData?.width || 1080;
   const canvasHeight = canvasData?.height || 1080;
 
+  useEffect(() => {
+    if (!id || !project) return;
+    let active = true;
+    let timer = 0;
+
+    const pollProject = async () => {
+      try {
+        const latest = shareToken
+          ? await getSharedProject(shareToken)
+          : await getProjectById(id);
+        if (!active) return;
+        if (latest.id !== id) {
+          setError('Ссылка не соответствует проекту');
+          return;
+        }
+        setError(null);
+        if (latest.updatedAt !== lastSeenUpdatedAtRef.current) {
+          const canvas = canvasApiRef.current;
+          if (
+            canvas &&
+            pendingDataRef.current === null &&
+            !isSavingRef.current &&
+            !canvas.isInteractingRef.current
+          ) {
+            lastSeenUpdatedAtRef.current = latest.updatedAt;
+            setLastSaved(new Date(latest.updatedAt));
+            canvas?.loadFromJSON(latest.canvasData, true, false);
+          }
+        }
+      } catch (err: any) {
+        if (active && err.response?.status === 404 && shareToken) {
+          setError('Ссылка недействительна или отключена владельцем');
+          active = false;
+          return;
+        }
+        if (active) console.error('Ошибка синхронизации коллажа:', err);
+      } finally {
+        if (active) timer = window.setTimeout(pollProject, 2000);
+      }
+    };
+
+    timer = window.setTimeout(pollProject, 2000);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [id, project, shareToken]);
+
   const handleManualSave = useCallback(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    const data = pendingDataRef.current ?? canvasApiRef.current?.fabricRef.current?.toJSON(['id']);
-    if (data) saveData({ ...data, width: canvasWidth, height: canvasHeight });
+    const data = pendingDataRef.current ?? canvasApiRef.current?.getCanvasData();
+    if (data) {
+      const dataWithDimensions = { ...data, width: canvasWidth, height: canvasHeight };
+      pendingDataRef.current = dataWithDimensions;
+      saveData(dataWithDimensions);
+    }
   }, [saveData, canvasWidth, canvasHeight]);
 
 
@@ -130,6 +220,34 @@ export default function Editor() {
   const handleCanvasStateChange = useCallback((api: ReturnType<typeof useCanvas>) => {
     canvasApiRef.current = api; setCanvasApi({ ...api });
   }, []);
+
+  const handleShareProject = async () => {
+    if (!id) return;
+    try {
+      const { shareToken: token } = await enableProjectSharing(id);
+      const url = `${window.location.origin}/editor/${id}?share=${encodeURIComponent(token)}`;
+      setShareUrl(url);
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast('Ссылка для редактирования скопирована', 'success');
+      } catch {
+        showToast('Ссылка создана. Скопируйте её из поля рядом с кнопкой', 'success');
+      }
+    } catch (err: any) {
+      showToast(`Не удалось создать ссылку: ${err?.response?.data?.message || err?.message}`, 'error');
+    }
+  };
+
+  const handleDisableSharing = async () => {
+    if (!id) return;
+    try {
+      await disableProjectSharing(id);
+      setShareUrl(null);
+      showToast('Доступ по ссылке отключён', 'success');
+    } catch (err: any) {
+      showToast(`Не удалось отключить ссылку: ${err?.response?.data?.message || err?.message}`, 'error');
+    }
+  };
 
   useHotkeys({
     onUndo: () => canvasApiRef.current?.undo(),
@@ -170,6 +288,7 @@ export default function Editor() {
 
   const gridEnabled = canvasApi?.gridEnabled ?? false;
   const snapEnabled = canvasApi?.snapEnabled ?? false;
+  const brushEnabled = canvasApi?.brushEnabled ?? false;
 
   return (
     <div className="flex flex-col h-screen overflow-hidden" style={{ background: 'var(--bg-2)' }}>
@@ -218,6 +337,25 @@ export default function Editor() {
 
         {/* Сохранение */}
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowComments(true)}
+            className="rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors"
+            style={{ background: 'var(--bg-2)', color: 'var(--text-2)' }}
+            title="Открыть комментарии"
+          >
+            Комментарии
+          </button>
+          {!shareToken && (
+            <button
+              type="button"
+              onClick={handleShareProject}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+              style={{ background: 'var(--bg-2)', color: 'var(--text-2)' }}
+            >
+              Поделиться
+            </button>
+          )}
           <button onClick={handleManualSave} disabled={isSaving} title="Сохранить (Ctrl+S)"
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all"
             style={{ background: isSaving ? 'var(--accent-light)' : 'var(--accent)', color: 'white', cursor: isSaving ? 'not-allowed' : 'pointer' }}
@@ -237,16 +375,48 @@ export default function Editor() {
         </div>
       </header>
 
+      {shareUrl && !shareToken && (
+        <div className="flex items-center gap-2 px-4 py-2 flex-shrink-0"
+          style={{ background: 'var(--white)', borderBottom: '1px solid var(--border)' }}>
+          <span className="text-xs font-medium whitespace-nowrap" style={{ color: 'var(--text-2)' }}>
+            Редактирование по ссылке:
+          </span>
+          <input
+            readOnly
+            value={shareUrl}
+            aria-label="Ссылка для совместного редактирования"
+            className="min-w-0 flex-1 rounded-lg border px-2 py-1 text-xs"
+            style={{ color: 'var(--text)', borderColor: 'var(--border)', background: 'var(--bg-2)' }}
+          />
+          <button
+            type="button"
+            onClick={() => navigator.clipboard.writeText(shareUrl)
+              .then(() => showToast('Ссылка скопирована', 'success'))
+              .catch(() => showToast('Не удалось скопировать ссылку', 'error'))}
+            className="rounded-lg px-2 py-1 text-xs font-medium"
+            style={{ color: 'var(--accent)' }}
+          >
+            Копировать
+          </button>
+          <button
+            type="button"
+            onClick={handleDisableSharing}
+            className="rounded-lg px-2 py-1 text-xs font-medium"
+            style={{ color: 'var(--danger)' }}
+          >
+            Отключить
+          </button>
+        </div>
+      )}
+
       {/* Редактор: боковая панель + холст + контекст */}
       <div className="flex flex-1 overflow-hidden">
 
-        {/* Вертикальная панель инструментов:
-            Группа 1 — текст и изображения
-            Группа 2 — сетка и привязка
-            Группа 3 — удаление
-        */}
-        <div className="flex flex-col items-center py-3 flex-shrink-0"
-          style={{ width: 52, background: 'var(--white)', borderRight: '1px solid var(--border)', gap: 2 }}>
+        {/* Панель инструментов и настройки рисования */}
+        <div className="flex flex-shrink-0"
+          style={{ width: brushEnabled ? 288 : 52, background: 'var(--white)', borderRight: '1px solid var(--border)', transition: 'width 160ms ease' }}>
+          <div className="flex flex-col items-center py-3 flex-shrink-0"
+            style={{ width: 52, borderRight: brushEnabled ? '1px solid var(--border)' : undefined, gap: 2 }}>
 
           {/* Текст и фото */}
           <ToolIcon onClick={() => canvasApiRef.current?.addText()} title="Текст (T)">
@@ -258,6 +428,16 @@ export default function Editor() {
           <ToolIcon onClick={() => setShowImageSearch(true)} title="Добавить фото (Unsplash / загрузка)">
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14M6 8h.01M3 5h18a1 1 0 011 1v12a1 1 0 01-1 1H3a1 1 0 01-1-1V6a1 1 0 011-1z"/>
+            </svg>
+          </ToolIcon>
+
+          <ToolIcon
+            onClick={() => canvasApiRef.current?.setBrushMode(!brushEnabled)}
+            title={brushEnabled ? 'Закрыть рисование' : 'Рисование'}
+            active={brushEnabled}
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M15.5 5.5l3 3M4 20l4.5-1 10.7-10.7a2.12 2.12 0 00-3-3L5.5 16 4 20zM13 8l3 3"/>
             </svg>
           </ToolIcon>
 
@@ -283,6 +463,143 @@ export default function Editor() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
             </svg>
           </ToolIcon>
+          </div>
+
+          {brushEnabled && canvasApi && (
+            <section className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-3 py-3" aria-label="Настройки рисования">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold" style={{ color: 'var(--text)' }}>Рисование</h2>
+                <button
+                  type="button"
+                  onClick={() => canvasApiRef.current?.setBrushMode(false)}
+                  aria-label="Закрыть панель рисования"
+                  title="Закрыть панель"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg"
+                  style={{ color: 'var(--text-3)' }}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div>
+                <p className="mb-2 text-xs font-medium" style={{ color: 'var(--text-2)' }}>Кисти</p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {([
+                    ['pencil', 'Карандаш'],
+                    ['marker', 'Маркер'],
+                    ['highlighter', 'Выделитель'],
+                    ['spray', 'Спрей'],
+                    ['calligraphy', 'Перо'],
+                    ['circle', 'Кисть-кружок'],
+                    ['eraser', 'Ластик'],
+                  ] as const).map(([tool, label]) => {
+                    const active = canvasApi.drawingTool === tool;
+                    return (
+                      <button
+                        key={tool}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => canvasApiRef.current?.updateDrawingTool(tool)}
+                        className="rounded-lg border px-2 py-2 text-left text-xs font-medium transition-colors"
+                        style={{
+                          color: active ? 'var(--accent)' : 'var(--text-2)',
+                          background: active ? 'var(--accent-bg)' : 'var(--white)',
+                          borderColor: active ? 'var(--accent-light)' : 'var(--border-light)',
+                        }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {canvasApi.drawingTool !== 'eraser' && (
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <p className="text-xs font-medium" style={{ color: 'var(--text-2)' }}>Цвет</p>
+                    <input
+                      type="color"
+                      aria-label="Свой цвет"
+                      value={canvasApi.brushColor}
+                      onChange={e => canvasApiRef.current?.updateBrushColor(e.target.value)}
+                      className="h-7 w-9 cursor-pointer rounded border-0 bg-transparent p-0"
+                    />
+                  </div>
+                  <div className="grid grid-cols-5 gap-2">
+                    {DRAWING_COLORS.map(color => (
+                      <button
+                        key={color}
+                        type="button"
+                        aria-label={`Выбрать цвет ${color}`}
+                        aria-pressed={canvasApi.brushColor === color}
+                        onClick={() => canvasApiRef.current?.updateBrushColor(color)}
+                        className="h-7 w-7 rounded-full border-2"
+                        style={{
+                          background: color,
+                          borderColor: canvasApi.brushColor === color ? 'var(--accent)' : 'var(--border-light)',
+                          boxShadow: canvasApi.brushColor === color ? '0 0 0 2px var(--accent-bg)' : undefined,
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <label className="block text-xs font-medium" style={{ color: 'var(--text-2)' }}>
+                <span className="mb-1 flex justify-between">
+                  <span>{canvasApi.drawingTool === 'eraser' ? 'Размер ластика' : 'Толщина'}</span>
+                  <span className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      aria-label={canvasApi.drawingTool === 'eraser' ? 'Размер ластика в пикселях' : 'Толщина кисти в пикселях'}
+                      min="1"
+                      max="60"
+                      step="1"
+                      value={canvasApi.brushWidth}
+                      onChange={e => {
+                        const value = Number(e.target.value);
+                        if (Number.isFinite(value)) {
+                          canvasApiRef.current?.updateBrushWidth(Math.max(1, Math.min(60, value)));
+                        }
+                      }}
+                      className="w-14 rounded border px-1.5 py-0.5 text-right"
+                      style={{ background: 'var(--white)', borderColor: 'var(--border-light)', color: 'var(--text)' }}
+                    />
+                    <span>px</span>
+                  </span>
+                </span>
+                <input
+                  type="range"
+                  aria-label={canvasApi.drawingTool === 'eraser' ? 'Размер ластика' : 'Толщина кисти'}
+                  min="1"
+                  max="60"
+                  value={canvasApi.brushWidth}
+                  onChange={e => canvasApiRef.current?.updateBrushWidth(Number(e.target.value))}
+                  className="w-full"
+                />
+              </label>
+
+              {canvasApi.drawingTool !== 'eraser' && (
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-2)' }}>
+                  <span className="mb-1 flex justify-between">
+                    <span>Прозрачность</span>
+                    <span>{canvasApi.brushOpacity}%</span>
+                  </span>
+                  <input
+                    type="range"
+                    aria-label="Прозрачность кисти"
+                    min="5"
+                    max="100"
+                    value={canvasApi.brushOpacity}
+                    onChange={e => canvasApiRef.current?.updateBrushOpacity(Number(e.target.value))}
+                    className="w-full"
+                  />
+                </label>
+              )}
+
+            </section>
+          )}
         </div>
 
         {/* Область холста */}
@@ -323,9 +640,16 @@ export default function Editor() {
         <PreviewModal dataUrl={canvasApiRef.current?.exportPNG() ?? ''}
           onClose={() => setShowPreview(false)}/>
       )}
+      {showComments && (
+        <CommentsPanel
+          projectId={project.id}
+          shareToken={shareToken}
+          projectTitle={project.title}
+          onClose={() => setShowComments(false)}
+        />
+      )}
 
       <ToastContainer/>
     </div>
   );
 }
-

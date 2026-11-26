@@ -22,7 +22,11 @@ import imageRoutes from './routes/image.routes';
 
 // Логирование всех входящих запросов
 app.use((req, res, next) => {
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
+  const loggedUrl = req.originalUrl.replace(
+    /\/api\/projects\/shared\/[^/?]+/g,
+    '/api/projects/shared/[redacted]',
+  );
+  console.log(`[${new Date().toISOString()}] ${req.method} ${loggedUrl}`);
   next();
 });
 

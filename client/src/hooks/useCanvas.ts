@@ -3,6 +3,12 @@ import { fabric } from 'fabric';
 
 const MAX_HISTORY = 50;
 const GRID_SIZE = 50;
+const CANVAS_JSON_PROPS = ['id', 'isDrawingStroke', 'isDrawingLayer', 'frameId'];
+const ERASER_PREVIEW_COLOR = '#d1d5db';
+
+type DrawingObject = fabric.Object & { isDrawingStroke?: boolean; isDrawingLayer?: boolean; frameId?: string };
+
+export type DrawingTool = 'pencil' | 'marker' | 'highlighter' | 'spray' | 'eraser' | 'calligraphy' | 'circle';
 
 interface UseCanvasOptions {
   width: number;
@@ -10,9 +16,53 @@ interface UseCanvasOptions {
   onModified: (json: object) => void;
 }
 
+function colorWithOpacity(color: string, opacity: number): string {
+  const red = Number.parseInt(color.slice(1, 3), 16);
+  const green = Number.parseInt(color.slice(3, 5), 16);
+  const blue = Number.parseInt(color.slice(5, 7), 16);
+  return `rgba(${red}, ${green}, ${blue}, ${opacity})`;
+}
+
+function createDrawingBrush(canvas: fabric.Canvas, tool: DrawingTool, color: string, width: number, opacity: number) {
+  let brush: fabric.BaseBrush;
+  if (tool === 'circle') {
+    const circleBrush = new fabric.CircleBrush() as fabric.CircleBrush & {
+      initialize: (canvas: fabric.Canvas) => void;
+    };
+    circleBrush.initialize(canvas);
+    brush = circleBrush;
+  } else if (tool === 'spray') {
+    const sprayBrush = new fabric.SprayBrush() as fabric.SprayBrush & {
+      initialize: (canvas: fabric.Canvas) => void;
+    };
+    sprayBrush.initialize(canvas);
+    brush = sprayBrush;
+  } else {
+    brush = new fabric.PencilBrush(canvas);
+  }
+  brush.color = tool === 'eraser' ? ERASER_PREVIEW_COLOR : colorWithOpacity(color, opacity);
+  brush.width = width;
+  brush.strokeLineCap = tool === 'highlighter' ? 'square' : 'round';
+  brush.strokeLineJoin = 'round';
+  if (tool === 'calligraphy') {
+    brush.strokeLineCap = 'square';
+    brush.strokeLineJoin = 'bevel';
+    brush.width = Math.max(width, 3);
+  }
+  if (tool === 'spray' && brush instanceof fabric.SprayBrush) {
+    brush.density = 24;
+    brush.dotWidth = Math.max(1, width / 5);
+  }
+  return brush;
+}
+
 export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fabricRef = useRef<fabric.Canvas | null>(null);
+  const drawingLayerRef = useRef<fabric.StaticCanvas | null>(null);
+  const drawingLayerImageRef = useRef<fabric.Image | null>(null);
+  const pendingFrameIdsRef = useRef(new Set<string>());
+  const isInteractingRef = useRef(false);
   const onModifiedRef = useRef(onModified);
   useEffect(() => { onModifiedRef.current = onModified; }, [onModified]);
 
@@ -20,10 +70,17 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
   const historyIndexRef = useRef<number>(-1);
   const [isCropping, setIsCropping] = useState(false);
   const isRestoringRef = useRef(false);
+  const isDrawingOperationRef = useRef(false);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [gridEnabled, setGridEnabled] = useState(false);
   const [snapEnabled, setSnapEnabled] = useState(false);
+  const [brushEnabled, setBrushEnabled] = useState(false);
+  const [brushColor, setBrushColor] = useState('#1f2937');
+  const [brushWidth, setBrushWidth] = useState(5);
+  const [brushOpacity, setBrushOpacity] = useState(100);
+  const [drawingTool, setDrawingTool] = useState<DrawingTool>('pencil');
+  const drawingToolRef = useRef<DrawingTool>('pencil');
   const gridLinesRef = useRef<fabric.Line[]>([]);
   const [layerVersion, setLayerVersion] = useState(0);
   const [selectedObject, setSelectedObject] = useState<fabric.Object | null>(null);
@@ -37,7 +94,7 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
   const saveHistoryState = useCallback(() => {
     const canvas = fabricRef.current;
     if (!canvas || isRestoringRef.current) return;
-    const json = JSON.stringify(canvas.toJSON(['id']));
+    const json = JSON.stringify(canvas.toJSON(CANVAS_JSON_PROPS));
     historyRef.current = historyRef.current.slice(0, historyIndexRef.current + 1);
     historyRef.current.push(json);
     if (historyRef.current.length > MAX_HISTORY) historyRef.current.shift();
@@ -50,6 +107,18 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
     const canvas = new fabric.Canvas(canvasRef.current, {
       width, height, backgroundColor: '#ffffff', preserveObjectStacking: true,
     });
+    const drawingElement = document.createElement('canvas');
+    const drawingLayer = new fabric.StaticCanvas(drawingElement, {
+      width, height, renderOnAddRemove: false, enableRetinaScaling: false,
+    });
+    const drawingLayerImage = new fabric.Image(drawingElement, {
+      left: 0, top: 0, originX: 'left', originY: 'top',
+      selectable: false, evented: false, objectCaching: false,
+    }) as fabric.Image & DrawingObject;
+    drawingLayerImage.isDrawingLayer = true;
+    drawingLayerRef.current = drawingLayer;
+    drawingLayerImageRef.current = drawingLayerImage;
+    canvas.freeDrawingBrush = createDrawingBrush(canvas, 'pencil', '#1f2937', 5, 1);
     fabricRef.current = canvas;
 
     // Увеличиваем ручки выделения объектов
@@ -65,16 +134,48 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
     });
 
     const handleModified = () => {
-      if (isRestoringRef.current) return;
+      if (isRestoringRef.current || isDrawingOperationRef.current) return;
       saveHistoryState();
-      const json = canvas.toJSON(['id']) as any;
+      const json = canvas.toJSON(CANVAS_JSON_PROPS) as any;
       json.width = width;
       json.height = height;
       onModifiedRef.current(json);
       setLayerVersion(v => v + 1);
     };
     canvas.on('object:modified', handleModified);
-    canvas.on('object:added', handleModified);
+    canvas.on('mouse:down', () => { isInteractingRef.current = true; });
+    canvas.on('mouse:up', () => { isInteractingRef.current = false; });
+    canvas.on('text:editing:entered', () => { isInteractingRef.current = true; });
+    canvas.on('text:editing:exited', () => { isInteractingRef.current = false; });
+    canvas.on('object:added', (event: any) => {
+      if (canvas.isDrawingMode && event.target) return;
+      handleModified();
+    });
+    canvas.on('path:created', (event: any) => {
+      if (!canvas.isDrawingMode || !event.path) return;
+      const path = event.path as DrawingObject;
+      const layer = drawingLayerRef.current;
+      const layerImage = drawingLayerImageRef.current;
+      if (!layer || !layerImage) return;
+      isDrawingOperationRef.current = true;
+      try {
+        const tool = drawingToolRef.current;
+        if (tool === 'eraser') {
+          path.set('globalCompositeOperation', 'destination-out');
+        } else {
+          path.isDrawingStroke = true;
+          if (tool === 'highlighter') path.set('globalCompositeOperation', 'multiply');
+        }
+        canvas.remove(path);
+        layer.add(path);
+        layer.renderAll();
+        if (!canvas.getObjects().includes(layerImage)) canvas.add(layerImage);
+      } finally {
+        isDrawingOperationRef.current = false;
+      }
+      canvas.requestRenderAll();
+      handleModified();
+    });
     canvas.on('object:removed', handleModified);
     canvas.on('selection:created', (e: any) => {
       setSelectedObject(e.selected?.[0] ?? null);
@@ -111,7 +212,13 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
         top: Math.round((e.target.top || 0) / GRID_SIZE) * GRID_SIZE,
       });
     });
-    return () => { canvas.dispose(); fabricRef.current = null; };
+    return () => {
+      canvas.dispose();
+      drawingLayer.dispose();
+      fabricRef.current = null;
+      drawingLayerRef.current = null;
+      drawingLayerImageRef.current = null;
+    };
   }, [width, height]);
 
   useEffect(() => {
@@ -159,7 +266,103 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
 
   const toggleSnap = useCallback(() => { setSnapEnabled(prev => !prev); }, []);
 
-  const loadFromJSON = useCallback((json: object, preserveHistory = false) => {
+  const setBrushMode = useCallback((enabled: boolean) => {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    canvas.isDrawingMode = enabled;
+    canvas.selection = !enabled;
+    if (enabled) {
+      canvas.discardActiveObject();
+    }
+    canvas.isDrawingMode = enabled;
+    canvas.requestRenderAll();
+    setBrushEnabled(enabled);
+  }, []);
+
+  const updateBrushColor = useCallback((color: string) => {
+    setBrushColor(color);
+    const canvas = fabricRef.current;
+    if (canvas) {
+      canvas.freeDrawingBrush.color = drawingToolRef.current === 'eraser'
+        ? ERASER_PREVIEW_COLOR
+        : colorWithOpacity(color, brushOpacity / 100);
+    }
+  }, [brushOpacity]);
+
+  const updateBrushWidth = useCallback((width: number) => {
+    setBrushWidth(width);
+    const canvas = fabricRef.current;
+    if (canvas) {
+      canvas.freeDrawingBrush.width = width;
+      if (canvas.freeDrawingBrush instanceof fabric.SprayBrush) {
+        canvas.freeDrawingBrush.dotWidth = Math.max(1, width / 5);
+      }
+    }
+  }, []);
+
+  const updateBrushOpacity = useCallback((opacity: number) => {
+    setBrushOpacity(opacity);
+    const canvas = fabricRef.current;
+    if (canvas) {
+      canvas.freeDrawingBrush.color = drawingToolRef.current === 'eraser'
+        ? ERASER_PREVIEW_COLOR
+        : colorWithOpacity(brushColor, opacity / 100);
+    }
+  }, [brushColor]);
+
+  const updateDrawingTool = useCallback((tool: DrawingTool) => {
+    const presets: Record<DrawingTool, { width: number; opacity: number }> = {
+      pencil: { width: 5, opacity: 100 },
+      marker: { width: 14, opacity: 70 },
+      highlighter: { width: 24, opacity: 35 },
+      spray: { width: 26, opacity: 60 },
+      eraser: { width: 24, opacity: 100 },
+      calligraphy: { width: 10, opacity: 100 },
+      circle: { width: 12, opacity: 100 },
+    };
+    const preset = presets[tool];
+    drawingToolRef.current = tool;
+    setDrawingTool(tool);
+    setBrushWidth(preset.width);
+    setBrushOpacity(preset.opacity);
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    canvas.isDrawingMode = brushEnabled;
+    canvas.freeDrawingBrush = createDrawingBrush(canvas, tool, brushColor, preset.width, preset.opacity / 100);
+    canvas.requestRenderAll();
+  }, [brushColor, brushEnabled]);
+
+  const restoreDrawingLayer = useCallback((canvas: fabric.Canvas) => {
+    const drawingLayer = drawingLayerRef.current;
+    const drawingLayerImage = drawingLayerImageRef.current;
+    if (!drawingLayer || !drawingLayerImage) return;
+    drawingLayer.clear();
+    let hasDrawingLayer = false;
+    [...canvas.getObjects()].forEach(object => {
+      if (object.globalCompositeOperation === 'destination-out') {
+        canvas.remove(object);
+        return;
+      }
+      const drawingObject = object as DrawingObject;
+      if (drawingObject.isDrawingLayer && object instanceof fabric.Image) {
+        canvas.remove(object);
+        drawingLayer.add(object);
+        hasDrawingLayer = true;
+      } else if (drawingObject.isDrawingStroke) {
+        canvas.remove(object);
+        drawingLayer.add(object);
+        hasDrawingLayer = true;
+      }
+    });
+    if (hasDrawingLayer) {
+      drawingLayer.renderAll();
+      if (!canvas.getObjects().includes(drawingLayerImage)) canvas.add(drawingLayerImage);
+    } else if (canvas.getObjects().includes(drawingLayerImage)) {
+      canvas.remove(drawingLayerImage);
+    }
+  }, []);
+
+  const loadFromJSON = useCallback((json: object, preserveHistory = false, notifyModified = true) => {
     const canvas = fabricRef.current;
     if (!canvas) return;
     // Проверяем что canvas не задиспоузен (lowerCanvasEl существует)
@@ -208,9 +411,10 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
       canvas.loadFromJSON(processedJson, () => {
         // Проверяем снова — canvas мог задиспоузиться пока шла async загрузка
         if (!fabricRef.current || !(fabricRef.current as any).lowerCanvasEl) return;
+        restoreDrawingLayer(canvas);
         canvas.renderAll();
         isRestoringRef.current = false;
-        const currentJson = canvas.toJSON(['id']) as any;
+        const currentJson = canvas.toJSON(CANVAS_JSON_PROPS) as any;
         const str = JSON.stringify(currentJson);
         
         if (preserveHistory) {
@@ -227,14 +431,13 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
         setLayerVersion(v => v + 1);
         // Уведомляем Editor об изменении холста, чтобы pendingDataRef обновился
         // и ручное/автосохранение сохранило актуальные данные
-        console.log('[loadFromJSON] Calling onModified with canvas data');
-        onModifiedRef.current(currentJson);
+        if (notifyModified) onModifiedRef.current(currentJson);
       });
     }).catch(error => {
       console.error('Error preloading images:', error);
       isRestoringRef.current = false;
     });
-  }, [updateHistoryState]);
+  }, [restoreDrawingLayer, updateHistoryState]);
 
   const undo = useCallback(() => {
     if (historyIndexRef.current <= 0) return;
@@ -243,10 +446,11 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
     if (!canvas) return;
     isRestoringRef.current = true;
     canvas.loadFromJSON(JSON.parse(historyRef.current[historyIndexRef.current]), () => {
+      restoreDrawingLayer(canvas);
       canvas.renderAll(); isRestoringRef.current = false;
-      updateHistoryState(); onModifiedRef.current(canvas.toJSON(['id'])); setLayerVersion(v => v + 1);
+      updateHistoryState(); onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS)); setLayerVersion(v => v + 1);
     });
-  }, [updateHistoryState]);
+  }, [restoreDrawingLayer, updateHistoryState]);
 
   const redo = useCallback(() => {
     if (historyIndexRef.current >= historyRef.current.length - 1) return;
@@ -255,10 +459,11 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
     if (!canvas) return;
     isRestoringRef.current = true;
     canvas.loadFromJSON(JSON.parse(historyRef.current[historyIndexRef.current]), () => {
+      restoreDrawingLayer(canvas);
       canvas.renderAll(); isRestoringRef.current = false;
-      updateHistoryState(); onModifiedRef.current(canvas.toJSON(['id'])); setLayerVersion(v => v + 1);
+      updateHistoryState(); onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS)); setLayerVersion(v => v + 1);
     });
-  }, [updateHistoryState]);
+  }, [restoreDrawingLayer, updateHistoryState]);
 
   const addText = useCallback(() => {
     const canvas = fabricRef.current;
@@ -344,7 +549,7 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
     });
   }, []);
 
-  const addFrame = useCallback((svgString: string) => {
+  const addFrame = useCallback((svgString: string, frameId: string) => {
     const canvas = fabricRef.current;
     if (!canvas) return;
     const w = canvas.getWidth();
@@ -360,14 +565,27 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
         selectable: false,
         evented: false,
         data: { isFrame: true },
+        frameId,
       } as any);
       canvas.add(group);
       canvas.bringToFront(group);
       canvas.renderAll();
-      saveHistoryState();
-      onModifiedRef.current(canvas.toJSON(['id']));
+      pendingFrameIdsRef.current.delete(frameId);
     });
-  }, [saveHistoryState]);
+  }, []);
+
+  const toggleFrame = useCallback((frameId: string, svgString: string) => {
+    const canvas = fabricRef.current;
+    if (!canvas || pendingFrameIdsRef.current.has(frameId)) return;
+    const existingFrame = canvas.getObjects().find(object => (object as DrawingObject).frameId === frameId);
+    if (existingFrame) {
+      canvas.remove(existingFrame);
+      canvas.renderAll();
+      return;
+    }
+    pendingFrameIdsRef.current.add(frameId);
+    addFrame(svgString, frameId);
+  }, [addFrame]);
 
   const setBackground = useCallback((color: string) => {
     const canvas = fabricRef.current;
@@ -375,7 +593,7 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
     canvas.setBackgroundColor(color, () => {
       canvas.renderAll();
       saveHistoryState();
-      onModifiedRef.current(canvas.toJSON(['id']));
+      onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
     });
   }, [saveHistoryState]);
 
@@ -397,7 +615,7 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
     canvas.setBackgroundColor(gradient as any, () => {
       canvas.renderAll();
       saveHistoryState();
-      onModifiedRef.current(canvas.toJSON(['id']));
+      onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
     });
   }, [saveHistoryState]);
 
@@ -416,7 +634,7 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
       canvas.setBackgroundImage(img, () => {
         canvas.renderAll();
         saveHistoryState();
-        onModifiedRef.current(canvas.toJSON(['id']));
+        onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
       });
     });
   }, [saveHistoryState]);
@@ -428,7 +646,7 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
       canvas.setBackgroundColor('#ffffff', () => {
         canvas.renderAll();
         saveHistoryState();
-        onModifiedRef.current(canvas.toJSON(['id']));
+        onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
       });
     });
   }, [saveHistoryState]);
@@ -459,11 +677,15 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
         case 'invert': obj.filters.push(new F.Invert()); break;
       }
     }
-    obj.applyFilters(); canvas.renderAll(); saveHistoryState(); onModifiedRef.current(canvas.toJSON(['id']));
+    obj.applyFilters(); canvas.renderAll(); saveHistoryState(); onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
   }, [saveHistoryState]);
 
   const getObjects = useCallback(() => {
     return fabricRef.current?.getObjects().filter((o: any) => !o.excludeFromExport) || [];
+  }, [layerVersion]); // eslint-disable-line
+
+  const getCanvasData = useCallback(() => {
+    return fabricRef.current?.toJSON(CANVAS_JSON_PROPS) ?? null;
   }, [layerVersion]); // eslint-disable-line
 
   const selectObject = useCallback((obj: fabric.Object) => {
@@ -525,7 +747,7 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
     setSelectedObject(obj);
     setSelectedObjectVersion(v => v + 1);
     saveHistoryState();
-    onModifiedRef.current(canvas.toJSON(['id']));
+    onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
   }, [saveHistoryState]);
 
   const exportPNG = useCallback((): string => {
@@ -620,13 +842,13 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
           canvas.setActiveObject(origImg);
           canvas.renderAll();
           saveHistoryState();
-          onModifiedRef.current(canvas.toJSON(['id']));
+          onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
         });
       } else {
         obj.set('clipPath', undefined);
         canvas.renderAll();
         saveHistoryState();
-        onModifiedRef.current(canvas.toJSON(['id']));
+        onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
       }
       return;
     }
@@ -705,7 +927,7 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
         canvas.renderAll();
         if (!preview) {
           saveHistoryState();
-          onModifiedRef.current(canvas.toJSON(['id']));
+          onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
         }
       });
     };
@@ -804,7 +1026,7 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
       canvas.setActiveObject(img);
       canvas.renderAll();
       saveHistoryState();
-      onModifiedRef.current(canvas.toJSON(['id']));
+      onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
     };
 
     if (srcToLoad) {
@@ -817,7 +1039,7 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
       canvas.setActiveObject(target);
       canvas.renderAll();
       saveHistoryState();
-      onModifiedRef.current(canvas.toJSON(['id']));
+      onModifiedRef.current(canvas.toJSON(CANVAS_JSON_PROPS));
     }
   }, [saveHistoryState]);
 
@@ -839,12 +1061,14 @@ export function useCanvas({ width, height, onModified }: UseCanvasOptions) {
   }, []);
 
   return {
-    canvasRef, fabricRef, loadFromJSON,
-    addText, addShape, addRect, addCircle, addTriangle, addLine, addImage, addSticker, addFrame, deleteSelected, deselectAll,
+    canvasRef, fabricRef, loadFromJSON, isInteractingRef,
+    addText, addShape, addRect, addCircle, addTriangle, addLine, addImage, addSticker, addFrame, toggleFrame, deleteSelected, deselectAll,
     exportPNG, undo, redo, canUndo, canRedo,
     gridEnabled, toggleGrid, snapEnabled, toggleSnap,
+    brushEnabled, brushColor, brushWidth, brushOpacity, drawingTool,
+    setBrushMode, updateBrushColor, updateBrushWidth, updateBrushOpacity, updateDrawingTool,
     applyFilter, applyClipShape, previewClipShape, enterCropMode, applyCrop, cancelCrop, isCropping,
-    getObjects, selectObject, bringForward, sendBackward, bringToFront, sendToBack, toggleVisibility, toggleLock, removeObject,
+    getObjects, getCanvasData, selectObject, bringForward, sendBackward, bringToFront, sendToBack, toggleVisibility, toggleLock, removeObject,
     updateSelected, selectedObject, selectedObjectVersion,
     setBackground, setBackgroundGradient, setBackgroundImage, clearBackground,
     layerVersion,

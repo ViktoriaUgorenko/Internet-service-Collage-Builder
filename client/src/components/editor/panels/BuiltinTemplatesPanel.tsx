@@ -1,8 +1,9 @@
 interface BuiltinTemplatesPanelProps {
-  onAdd: (svgString: string) => void;
+  activeFrameIds: string[];
+  onToggle: (frameId: string, svgString: string) => void;
 }
 
-// Встроенные шаблоны (рамки) — SVG с viewBox="0 0 100 100", масштабируется на весь холст
+// Рамки в формате SVG с viewBox="0 0 100 100", масштабируются на весь холст
 const BUILTIN_TEMPLATES = [
   {
     label: 'Классическая рамка',
@@ -138,19 +139,44 @@ const BUILTIN_TEMPLATES = [
   },
 ];
 
-export function BuiltinTemplatesPanel({ onAdd }: BuiltinTemplatesPanelProps) {
+export function BuiltinTemplatesPanel({ activeFrameIds, onToggle }: BuiltinTemplatesPanelProps) {
   return (
     <div className="p-3 space-y-2">
-      <p className="text-xs" style={{ color: 'var(--text-3)' }}>Встроенные шаблоны (рамки) — добавляются поверх всего коллажа</p>
+      <p className="text-xs" style={{ color: 'var(--text-3)' }}>Декоративные рамки добавляются поверх коллажа</p>
       <div className="grid grid-cols-2 gap-2">
         {BUILTIN_TEMPLATES.map(template => (
           <button
             key={template.label}
-            onClick={() => onAdd(template.svg)}
-            className="flex flex-col items-center gap-1.5 p-2 rounded-lg border transition-all"
-            style={{ borderColor: 'var(--border)', background: 'transparent' }}
-            onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--accent-light)'; e.currentTarget.style.background = 'var(--accent-bg)'; }}
-            onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--border)'; e.currentTarget.style.background = 'transparent'; }}>
+            type="button"
+            aria-pressed={activeFrameIds.includes(template.label)}
+            onClick={() => onToggle(template.label, template.svg)}
+            className="relative flex flex-col items-center gap-1.5 p-2 rounded-lg border transition-all"
+            style={{
+              borderColor: activeFrameIds.includes(template.label) ? 'var(--accent)' : 'var(--border)',
+              background: activeFrameIds.includes(template.label) ? 'var(--accent-bg)' : 'transparent',
+              boxShadow: activeFrameIds.includes(template.label) ? '0 0 0 1px var(--accent)' : undefined,
+            }}
+            onMouseEnter={e => {
+              if (!activeFrameIds.includes(template.label)) {
+                e.currentTarget.style.borderColor = 'var(--accent-light)';
+                e.currentTarget.style.background = 'var(--accent-bg)';
+              }
+            }}
+            onMouseLeave={e => {
+              if (!activeFrameIds.includes(template.label)) {
+                e.currentTarget.style.borderColor = 'var(--border)';
+                e.currentTarget.style.background = 'transparent';
+              }
+            }}>
+            {activeFrameIds.includes(template.label) && (
+              <span
+                className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold text-white"
+                style={{ background: 'var(--accent)' }}
+                aria-label="Рамка добавлена на холст"
+              >
+                ✓
+              </span>
+            )}
             <div className="w-full aspect-square rounded overflow-hidden" style={{ background: 'var(--bg-2)' }}>
               {template.preview}
             </div>

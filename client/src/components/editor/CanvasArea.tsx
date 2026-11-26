@@ -79,7 +79,7 @@ export function CanvasArea({ width, height, initialData, onModified, onCanvasRea
   // State sync
   useEffect(() => {
     onStateChange?.(canvasApi);
-  }, [canvasApi.selectedObject, canvasApi.canUndo, canvasApi.canRedo, canvasApi.gridEnabled, canvasApi.snapEnabled, canvasApi.layerVersion, canvasApi.selectedObjectVersion]); // eslint-disable-line
+  }, [canvasApi.selectedObject, canvasApi.canUndo, canvasApi.canRedo, canvasApi.gridEnabled, canvasApi.snapEnabled, canvasApi.brushEnabled, canvasApi.brushColor, canvasApi.brushWidth, canvasApi.brushOpacity, canvasApi.drawingTool, canvasApi.layerVersion, canvasApi.selectedObjectVersion]); // eslint-disable-line
 
   const loadFromJSONRef = useRef(canvasApi.loadFromJSON);
   loadFromJSONRef.current = canvasApi.loadFromJSON;
@@ -95,7 +95,7 @@ export function CanvasArea({ width, height, initialData, onModified, onCanvasRea
     const tryLoad = () => {
       if (cancelled) return;
       const c = fabricRefForLoad.current;
-      if (c && (c as any).lowerCanvasEl) loadFromJSONRef.current(initialData);
+      if (c && (c as any).lowerCanvasEl) loadFromJSONRef.current(initialData, false, false);
       else rafId = requestAnimationFrame(tryLoad);
     };
     tryLoad();
@@ -188,4 +188,3 @@ export function CanvasArea({ width, height, initialData, onModified, onCanvasRea
     </div>
   );
 }
-

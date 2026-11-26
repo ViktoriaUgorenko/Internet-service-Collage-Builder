@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { createTemplate, deleteTemplate, Template } from '../../../services/templates';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface TemplatesModalProps {
   onClose: () => void;
@@ -16,7 +17,8 @@ export function TemplatesModal({ onClose, onApply, currentCanvasData, currentThu
   const [saving, setSaving] = useState(false);
   const [showSaveForm, setShowSaveForm] = useState(false);
   const [saveName, setSaveName] = useState('');
-  const [saveCategory, setSaveCategory] = useState('Other');
+  const [templateToDelete, setTemplateToDelete] = useState<Template | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [_error, setError] = useState<string | null>(null);
 
   const load = async () => {
@@ -42,7 +44,6 @@ export function TemplatesModal({ onClose, onApply, currentCanvasData, currentThu
         name: saveName.trim(),
         canvasData: currentCanvasData,
         thumbnailUrl: currentThumbnail,
-        category: saveCategory,
         isPublic: false,
       });
       setShowSaveForm(false);
@@ -55,14 +56,22 @@ export function TemplatesModal({ onClose, onApply, currentCanvasData, currentThu
     }
   };
 
-  const handleDelete = async (id: string, e: React.MouseEvent) => {
+  const handleDelete = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!confirm('Удалить шаблон?')) return;
+    setTemplateToDelete(templates.find(template => template.id === id) ?? null);
+  };
+
+  const confirmDelete = async () => {
+    if (!templateToDelete) return;
+    setDeleting(true);
     try {
-      await deleteTemplate(id);
-      setTemplates(prev => prev.filter(t => t.id !== id));
+      await deleteTemplate(templateToDelete.id);
+      setTemplates(prev => prev.filter(template => template.id !== templateToDelete.id));
+      setTemplateToDelete(null);
     } catch {
       setError('Ошибка удаления');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -73,6 +82,7 @@ export function TemplatesModal({ onClose, onApply, currentCanvasData, currentThu
   };
 
   return (
+    <>
     <div className="fixed inset-0 flex items-center justify-center z-50"
       style={{ background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(4px)' }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
@@ -81,7 +91,7 @@ export function TemplatesModal({ onClose, onApply, currentCanvasData, currentThu
 
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 flex-shrink-0">
-          <h2 className="text-base font-semibold text-gray-800">Мои шаблоны</h2>
+          <h2 className="text-base font-semibold text-gray-800">Шаблоны</h2>
           <div className="flex items-center gap-2">
             {currentCanvasData && (
               <button onClick={() => setShowSaveForm(v => !v)}
@@ -111,15 +121,6 @@ export function TemplatesModal({ onClose, onApply, currentCanvasData, currentThu
                   placeholder="Мой шаблон"
                   className="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-300"/>
               </div>
-              <div>
-                <label className="text-xs text-gray-500 mb-1 block">Категория</label>
-                <select value={saveCategory} onChange={e => setSaveCategory(e.target.value)}
-                  className="px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-300">
-                  <option>Basic</option>
-                  <option>Frames</option>
-                  <option>Other</option>
-                </select>
-              </div>
               <button onClick={handleSave} disabled={saving || !saveName.trim()}
                 className="px-4 py-1.5 text-sm font-medium bg-indigo-500 text-white rounded-lg hover:bg-indigo-600 disabled:opacity-50 transition-colors">
                 {saving ? 'Сохранение...' : 'Сохранить'}
@@ -140,7 +141,7 @@ export function TemplatesModal({ onClose, onApply, currentCanvasData, currentThu
               <svg className="w-12 h-12 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 5a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM14 5a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zM4 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zM14 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z"/>
               </svg>
-              <p className="text-sm">Сохранённых шаблонов пока нет</p>
+              <p className="text-sm">Шаблонов пока нет</p>
             </div>
           )}
           {!loading && templates.length > 0 && (
@@ -183,5 +184,16 @@ export function TemplatesModal({ onClose, onApply, currentCanvasData, currentThu
         </div>
       </div>
     </div>
+    {templateToDelete && (
+      <ConfirmDialog
+        title="Удалить шаблон?"
+        message={`Шаблон «${templateToDelete.name}» будет удалён без возможности восстановления.`}
+        confirmLabel="Удалить"
+        busy={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => setTemplateToDelete(null)}
+      />
+    )}
+    </>
   );
 }

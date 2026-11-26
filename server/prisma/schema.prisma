@@ -49,14 +49,29 @@ model Project {
   title        String
   canvasData   Json
   thumbnailUrl String?
+  shareToken   String?
   userId       String
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   elements     CollageElement[]
+  comments     ProjectComment[]
 
+  @@index([shareToken])
   @@map("projects")
+}
+
+model ProjectComment {
+  id         String   @id @default(uuid())
+  authorName String   @default("Гость")
+  content    String
+  projectId  String
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@index([projectId, createdAt])
+  @@map("project_comments")
 }
 
 model CollageElement {

@@ -1,45 +1,46 @@
 import { useState, useEffect } from 'react';
-import { createTemplate, deleteTemplate, Template } from '../../../services/templates';
+import { createTemplate, deleteTemplate, getTemplates, Template } from '../../../services/templates';
 import { BuiltinTemplatesPanel } from './BuiltinTemplatesPanel';
+import { ConfirmDialog } from '../modals/ConfirmDialog';
 
 interface TemplatesPanelProps {
   onApply: (canvasData: object) => void;
+  activeTemplateId: string | null;
+  onToggleTemplate: (templateId: string, canvasData: object) => void;
+  onTemplateDeleted: (templateId: string) => void;
   getCanvasData: () => object | null;
   getThumbnail: () => string;
-  onAddFrame: (svgString: string) => void;
+  activeFrameIds: string[];
+  onToggleFrame: (frameId: string, svgString: string) => void;
 }
 
-export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFrame }: TemplatesPanelProps) {
+export function TemplatesPanel({
+  onApply, activeTemplateId, onToggleTemplate, onTemplateDeleted,
+  getCanvasData, getThumbnail, activeFrameIds, onToggleFrame,
+}: TemplatesPanelProps) {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [loading, setLoading] = useState(false);
-  const [scope, setScope] = useState<'builtin' | 'my'>('builtin');
   const [_error, setError] = useState<string | null>(null);
 
   const [showForm, setShowForm] = useState(false);
   const [saveName, setSaveName] = useState('');
-  const [saveCategory, setSaveCategory] = useState('Other');
   const [saving, setSaving] = useState(false);
+  const [templateToDelete, setTemplateToDelete] = useState<Template | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = async () => {
-    if (scope === 'builtin') {
-      // Встроенные шаблоны (рамки) показываются через BuiltinTemplatesPanel
-      setTemplates([]);
-    } else {
-      // Для пользовательских шаблонов загружаем из API
-      setLoading(true);
-      try {
-        const { getTemplates } = await import('../../../services/templates');
-        const data = await getTemplates({ scope: 'my' });
-        setTemplates(data);
-      } catch {
-        setError('Ошибка загрузки');
-      } finally {
-        setLoading(false);
-      }
+    setLoading(true);
+    try {
+      const data = await getTemplates({ scope: 'my' });
+      setTemplates(data);
+    } catch {
+      setError('Ошибка загрузки');
+    } finally {
+      setLoading(false);
     }
   };
 
-  useEffect(() => { load(); }, [scope]); // eslint-disable-line
+  useEffect(() => { load(); }, []); // eslint-disable-line
 
   const handleSave = async () => {
     if (!saveName.trim()) return;
@@ -47,16 +48,15 @@ export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFram
     if (!canvasData) return;
     setSaving(true);
     try {
-      await createTemplate({
+      const template = await createTemplate({
         name: saveName.trim(),
         canvasData,
         thumbnailUrl: getThumbnail(),
-        category: saveCategory,
         isPublic: false,
       });
+      setTemplates(prev => [template, ...prev]);
       setSaveName('');
       setShowForm(false);
-      setScope('my');
     } catch {
       setError('Ошибка сохранения');
     } finally {
@@ -64,14 +64,23 @@ export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFram
     }
   };
 
-  const handleDelete = async (id: string, e: React.MouseEvent) => {
+  const handleDelete = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!confirm('Удалить шаблон?')) return;
+    setTemplateToDelete(templates.find(template => template.id === id) ?? null);
+  };
+
+  const confirmDelete = async () => {
+    if (!templateToDelete) return;
+    setDeleting(true);
     try {
-      await deleteTemplate(id);
-      setTemplates(prev => prev.filter(t => t.id !== id));
+      await deleteTemplate(templateToDelete.id);
+      setTemplates(prev => prev.filter(template => template.id !== templateToDelete.id));
+      onTemplateDeleted(templateToDelete.id);
+      setTemplateToDelete(null);
     } catch {
       setError('Ошибка удаления');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -121,7 +130,7 @@ export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFram
         background: canvasData.background
       });
       
-      onApply(canvasData);
+      onToggleTemplate(t.id, canvasData);
     } else {
       console.error('Template has no canvasData:', t);
       // Попробуем загрузить полный шаблон по ID
@@ -143,21 +152,6 @@ export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFram
 
   return (
     <div className="p-3 space-y-3">
-
-      {/* Переключатель Встроенные / Мои */}
-      <div className="flex gap-1 p-0.5 rounded-xl" style={{ background: 'var(--bg-2)' }}>
-        {(['builtin', 'my'] as const).map(s => (
-          <button key={s} onClick={() => setScope(s)}
-            className="flex-1 py-1.5 text-xs font-medium rounded-lg transition-all"
-            style={{
-              background: scope === s ? 'var(--white)' : 'transparent',
-              color: scope === s ? 'var(--text)' : 'var(--text-3)',
-              boxShadow: scope === s ? '0 1px 4px rgba(44,31,20,0.08)' : 'none',
-            }}>
-            {s === 'builtin' ? '✦ Встроенные' : '◎ Мои'}
-          </button>
-        ))}
-      </div>
 
       {/* Кнопка сброса / очистки холста */}
       <button onClick={() => {
@@ -185,22 +179,19 @@ export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFram
         Очистить холст
       </button>
 
-      {/* Кнопка сохранить (только в "Мои") */}
-      {scope === 'my' && (
-        <button onClick={() => setShowForm(v => !v)}
-          className="w-full flex items-center justify-center gap-1.5 py-2 text-xs font-medium rounded-xl transition-all"
-          style={{ background: 'var(--accent)', color: 'white' }}
-          onMouseEnter={e => (e.currentTarget.style.background = 'var(--accent-dark)')}
-          onMouseLeave={e => (e.currentTarget.style.background = 'var(--accent)')}>
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/>
-          </svg>
-          Сохранить текущий холст
-        </button>
-      )}
+      <button onClick={() => setShowForm(v => !v)}
+        className="w-full flex items-center justify-center gap-1.5 py-2 text-xs font-medium rounded-xl transition-all"
+        style={{ background: 'var(--accent)', color: 'white' }}
+        onMouseEnter={e => (e.currentTarget.style.background = 'var(--accent-dark)')}
+        onMouseLeave={e => (e.currentTarget.style.background = 'var(--accent)')}>
+        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/>
+        </svg>
+        Сохранить текущий холст как шаблон
+      </button>
 
       {/* Форма сохранения */}
-      {showForm && scope === 'my' && (
+      {showForm && (
         <div className="rounded-xl p-3 space-y-2" style={{ background: 'var(--accent-bg)', border: '1px solid var(--accent-light)' }}>
           <input value={saveName} onChange={e => setSaveName(e.target.value)}
             placeholder="Название шаблона"
@@ -208,13 +199,6 @@ export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFram
             style={{ borderColor: 'var(--border)', background: 'var(--white)', color: 'var(--text)' }}
             onFocus={e => (e.target.style.borderColor = 'var(--accent)')}
             onBlur={e => (e.target.style.borderColor = 'var(--border)')}/>
-          <select value={saveCategory} onChange={e => setSaveCategory(e.target.value)}
-            className="w-full px-2.5 py-1.5 text-xs rounded-lg border outline-none"
-            style={{ borderColor: 'var(--border)', background: 'var(--white)', color: 'var(--text)' }}>
-            <option>Basic</option>
-            <option>Frames</option>
-            <option>Other</option>
-          </select>
           <div className="flex gap-2">
             <button onClick={handleSave} disabled={saving || !saveName.trim()}
               className="flex-1 py-1.5 text-xs font-medium rounded-lg transition-all text-white"
@@ -230,12 +214,13 @@ export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFram
         </div>
       )}
 
-      {/* Контент в зависимости от выбранной вкладки */}
-      {scope === 'builtin' ? (
-        <BuiltinTemplatesPanel onAdd={onAddFrame}/>
-      ) : (
-        <>
-          {/* Список пользовательских шаблонов */}
+      <div>
+        <p className="mb-1 text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-3)' }}>Рамки</p>
+        <BuiltinTemplatesPanel activeFrameIds={activeFrameIds} onToggle={onToggleFrame}/>
+      </div>
+
+      <div>
+        <p className="mb-2 text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-3)' }}>Шаблоны</p>
           {loading && (
             <div className="flex justify-center py-6">
               <div className="w-5 h-5 rounded-full border-2 animate-spin"
@@ -246,7 +231,7 @@ export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFram
           {!loading && templates.length === 0 && (
             <div className="text-center py-8">
               <p className="text-xs" style={{ color: 'var(--text-3)' }}>
-                Сохранённых шаблонов нет
+                Шаблонов пока нет
               </p>
             </div>
           )}
@@ -255,11 +240,38 @@ export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFram
             <div className="grid grid-cols-2 gap-2">
               {templates.map(t => (
                 <div key={t.id}
-                  className="group relative rounded-xl overflow-hidden cursor-pointer transition-all"
-                  style={{ border: '1px solid var(--border-light)' }}
-                  onClick={() => handleApply(t)}
-                  onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--accent-light)'; e.currentTarget.style.boxShadow = '0 2px 12px rgba(160,120,90,0.15)'; }}
-                  onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--border-light)'; e.currentTarget.style.boxShadow = 'none'; }}>
+                role="button"
+                tabIndex={0}
+                aria-pressed={activeTemplateId === t.id}
+                className="group relative rounded-xl overflow-hidden cursor-pointer transition-all"
+                style={{
+                  border: `1px solid ${activeTemplateId === t.id ? 'var(--accent)' : 'var(--border-light)'}`,
+                  background: activeTemplateId === t.id ? 'var(--accent-bg)' : undefined,
+                  boxShadow: activeTemplateId === t.id ? '0 0 0 1px var(--accent)' : undefined,
+                }}
+                onClick={() => handleApply(t)}
+                onKeyDown={e => {
+                  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    void handleApply(t);
+                  }
+                }}
+                onMouseEnter={e => {
+                  e.currentTarget.style.borderColor = activeTemplateId === t.id ? 'var(--accent)' : 'var(--accent-light)';
+                  e.currentTarget.style.boxShadow = activeTemplateId === t.id ? '0 0 0 1px var(--accent)' : '0 2px 12px rgba(160,120,90,0.15)';
+                }}
+                onMouseLeave={e => {
+                  e.currentTarget.style.borderColor = activeTemplateId === t.id ? 'var(--accent)' : 'var(--border-light)';
+                  e.currentTarget.style.boxShadow = activeTemplateId === t.id ? '0 0 0 1px var(--accent)' : 'none';
+                }}>
+                {activeTemplateId === t.id && (
+                  <span
+                    className="absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold text-white"
+                    style={{ background: 'var(--accent)' }}
+                    aria-label="Шаблон применён">
+                    ✓
+                  </span>
+                )}
                   {/* Превью */}
                   <div className="aspect-square overflow-hidden" style={{ background: 'var(--bg-2)' }}>
                     {t.thumbnailUrl ? (
@@ -296,7 +308,16 @@ export function TemplatesPanel({ onApply, getCanvasData, getThumbnail, onAddFram
               ))}
             </div>
           )}
-        </>
+      </div>
+      {templateToDelete && (
+        <ConfirmDialog
+          title="Удалить шаблон?"
+          message={`Шаблон «${templateToDelete.name}» будет удалён без возможности восстановления.`}
+          confirmLabel="Удалить"
+          busy={deleting}
+          onConfirm={confirmDelete}
+          onCancel={() => setTemplateToDelete(null)}
+        />
       )}
     </div>
   );
